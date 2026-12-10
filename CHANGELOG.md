@@ -7,6 +7,8 @@ contain breaking changes (settings, file formats, plugin API).
 
 ## [Unreleased]
 
+## [0.2.2] — 2026-12-10
+
 ### Fixed
 - **Breakpoints respect the filters** ([#1](https://github.com/hkiam/quena/issues/1)):
   breakpoints for all sessions (*Before Requests*, *After Responses*, `bpu`, `bpafter`,
@@ -838,7 +840,8 @@ Internal test build (not tagged) — an early preview for trying Quena on macOS 
 - Client certificates (mTLS) per host; bandwidth and latency simulation.
 - SAZ (compatible with Fiddler Classic) and HAR 1.2 import/export; copy as cURL.
 
-[Unreleased]: https://github.com/hkiam/quena/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/hkiam/quena/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/hkiam/quena/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/hkiam/quena/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/hkiam/quena/compare/v0.1.7...v0.2.0
 [0.1.7]: https://github.com/hkiam/quena/compare/v0.1.6...v0.1.7
