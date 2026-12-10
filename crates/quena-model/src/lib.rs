@@ -515,7 +515,8 @@ fn ip_of(addr: &str) -> String {
     addr.rsplit_once(':').filter(|(h, _)| !h.contains(':')).map(|(h, _)| h).unwrap_or(addr).to_string()
 }
 
-fn protocol_label(url: &str, version: HttpVersion, kind: SessionKind) -> String {
+/// The Protocol column of a request to `url`.
+pub fn protocol_label(url: &str, version: HttpVersion, kind: SessionKind) -> String {
     if kind == SessionKind::Tunnel {
         return "HTTP".into();
     }

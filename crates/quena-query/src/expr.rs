@@ -74,6 +74,15 @@ pub enum Field {
     Http,
 }
 
+/// How far a session being recorded has come (for [`Expr::eval_partial`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The request is in; nothing of the response.
+    Request,
+    /// The response's status line and headers are in as well.
+    Response,
+}
+
 /// A part of a session's details an expression can test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
@@ -169,6 +178,17 @@ impl Field {
             _ => return None,
         })
     }
+    /// Whether a session's value of this field is final at `stage` (see [`Expr::eval_partial`]).
+    /// Marks, comments, LLM/MCP flags, sizes, times and connection details can still change,
+    /// and so can the kind (an upgraded request becomes a WebSocket after the response).
+    fn known_at(self, stage: Stage) -> bool {
+        match self {
+            Field::Id | Field::Host | Field::Url | Field::Path | Field::Method | Field::Process | Field::Protocol | Field::Client | Field::Conn | Field::Via | Field::Http => true,
+            Field::Status | Field::ContentType => stage == Stage::Response,
+            _ => false,
+        }
+    }
+
     fn numeric(self) -> bool {
         matches!(self, Field::Id | Field::Status | Field::Size | Field::ReqSize | Field::Duration | Field::Conn | Field::CertDays | Field::Tokens)
     }
@@ -226,6 +246,31 @@ impl Expr {
                 // `!=` and `!~` when none does.
                 if matches!(op, Op::Ne | Op::NotContains) { vals.iter().all(|t| text_cmp(t, *op, v)) } else { vals.iter().any(|t| text_cmp(t, *op, v)) }
             }),
+        }
+    }
+
+    /// Evaluate a session still being recorded, up to `stage`: `None` when the answer depends
+    /// on what is not known yet (a field set later, the response's headers or bodies). And, or
+    /// and not follow three-valued logic, so `host == a or status == 500` is known for host `a`.
+    pub fn eval_partial(&self, s: &SessionSummary, d: Option<&dyn Details>, stage: Stage) -> Option<bool> {
+        match self {
+            Expr::True => Some(true),
+            Expr::And(a, b) => match (a.eval_partial(s, d, stage), b.eval_partial(s, d, stage)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            Expr::Or(a, b) => match (a.eval_partial(s, d, stage), b.eval_partial(s, d, stage)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+            Expr::Not(a) => a.eval_partial(s, d, stage).map(|r| !r),
+            Expr::UrlContains(_) => Some(self.eval(s)),
+            Expr::Cmp(f, ..) => f.known_at(stage).then(|| self.eval(s)),
+            // Request headers are recorded with the request; everything else may come later.
+            Expr::Detail(Part::ReqHeader(_), ..) => d.map(|_| self.eval_with(s, d)),
+            Expr::Detail(..) => None,
         }
     }
 

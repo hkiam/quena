@@ -7,6 +7,15 @@ contain breaking changes (settings, file formats, plugin API).
 
 ## [Unreleased]
 
+### Fixed
+- **Breakpoints respect the filters** ([#1](https://github.com/hkiam/quena/issues/1)):
+  breakpoints for all sessions (*Before Requests*, *After Responses*, `bpu`, `bpafter`,
+  `bps`, `bpv`, `bpllm`, also set over MCP) no longer pause sessions the filters or a `filter`
+  command hide, so a busy capture filtered down to a few calls pauses only those. What a
+  filter cannot decide yet (the status before the request goes out, sizes, times, response
+  headers) does not hold a session back. Breakpoints on single sessions (*Break on Response*,
+  *Replay and Edit*, `*bpu`/`*bpafter` mock rules) still pause whatever the filters say.
+
 ## [0.2.1] — 2026-10-11
 
 ### Changed

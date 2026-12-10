@@ -172,6 +172,18 @@ conditions need it), and it applies before the agent cache answers. The status b
 active breakpoints and the number of paused sessions. How the LLM breakpoint helps with
 agents: [Break before LLM requests](optimize-agents.md#break-before-llm-requests).
 
+**Breakpoints and filters.** The breakpoints in the table pause only sessions the list shows:
+a session the [filters](sessions.md#filters) or a `filter` command hide goes through without
+stopping (the navigator's selection does not count). So *Show only if URL contains*
+`/checkout` together with *Before Requests* pauses just the checkout calls, however much
+other traffic runs. Host, URL, method, process and request headers decide at once. A filter
+that tests something not known yet — the status or content type before the request goes
+out, size, time, comments, marks, the kind (a request may become a WebSocket), LLM and MCP
+columns, response headers and bodies — does not hold a session back: `status == 500` with
+*Before Requests* still pauses every request, and after the response the status decides.
+Breakpoints on single sessions hold whatever the filters say: *Break on Response*, *Replay
+and Edit* and the Mock Rule actions `*bpu` and `*bpafter`.
+
 ### Working with a paused session
 
 Paused sessions are marked red in the list. Select one: the inspector shows a breakpoint

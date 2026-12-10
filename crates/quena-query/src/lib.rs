@@ -7,7 +7,7 @@ pub mod expr;
 pub mod quickexec;
 mod settings;
 
-pub use expr::{Expr, ParseError};
+pub use expr::{Expr, ParseError, Stage};
 pub use settings::{FilterSettings, HostMode, ProcessMode};
 
 use quena_model::SessionSummary;
@@ -173,6 +173,24 @@ impl Filter {
             }
         }
         true
+    }
+}
+
+impl Filter {
+    /// Whether the list may show `s`, a session still being recorded that has come as far as
+    /// `stage`: false only when the filter hides it whatever comes later (what is not known yet
+    /// counts as shown). The navigator's scope is not looked at. Reads no storage: details
+    /// are used only while they are in memory.
+    pub fn may_show(&self, s: &SessionSummary, stage: expr::Stage) -> bool {
+        // The Filters tab tests status, type, size and time only once they are there.
+        if let Some(c) = &self.settings
+            && !c.matches(s)
+        {
+            return false;
+        }
+        let Some(e) = &self.expr else { return true };
+        let d = self.details.as_ref().filter(|d| d.d.at_hand(s.id)).map(|d| &*d.d);
+        e.eval_partial(s, d, stage) != Some(false)
     }
 }
 

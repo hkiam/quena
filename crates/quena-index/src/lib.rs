@@ -562,6 +562,11 @@ impl SessionIndex {
         ids
     }
 
+    /// The filter the list is shown with.
+    pub fn filter(&self) -> Arc<Filter> {
+        self.inner.read().filter.clone()
+    }
+
     pub fn set_filter(&self, f: Filter) {
         let mut g = self.inner.write();
         g.filter = Arc::new(f);

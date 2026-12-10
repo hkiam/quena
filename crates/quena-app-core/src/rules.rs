@@ -1149,23 +1149,62 @@ impl Rules {
         if s.live.summary().has_flag(flags::BREAKPOINTED) && s.live.summary().has_flag(flags::REPLAYED | flags::COMPOSED) {
             return true;
         }
-        let b = self.bp.read();
-        b.all_requests
-            || b.request_url.as_ref().is_some_and(|u| head.url.to_lowercase().contains(u.as_str()))
-            || b.method.as_ref().is_some_and(|m| head.method.eq_ignore_ascii_case(m))
+        let hit = {
+            let b = self.bp.read();
+            b.all_requests
+                || b.request_url.as_ref().is_some_and(|u| head.url.to_lowercase().contains(u.as_str()))
+                || b.method.as_ref().is_some_and(|m| head.method.eq_ignore_ascii_case(m))
+        };
+        hit && self.shown(s, head, None)
     }
 
     /// An LLM breakpoint is set and `head` goes to an LLM API (its body is needed to decide).
-    fn bp_llm_wants(&self, head: &RequestHead) -> bool {
-        self.bp.read().llm.is_some() && crate::llm::api_of(&head.method, &head.url).is_some()
+    fn bp_llm_wants(&self, s: &SessionView, head: &RequestHead) -> bool {
+        self.bp.read().llm.is_some() && crate::llm::api_of(&head.method, &head.url).is_some() && self.shown(s, head, None)
     }
 
     fn bp_response(&self, s: &SessionView, req: &RequestHead, resp: &ResponseHead) -> bool {
         if self.break_response.lock().contains(&s.id) {
             return true;
         }
-        let b = self.bp.read();
-        b.all_responses || b.response_url.as_ref().is_some_and(|u| req.url.to_lowercase().contains(u.as_str())) || b.status == Some(resp.status)
+        let hit = {
+            let b = self.bp.read();
+            b.all_responses || b.response_url.as_ref().is_some_and(|u| req.url.to_lowercase().contains(u.as_str())) || b.status == Some(resp.status)
+        };
+        hit && self.shown(s, req, Some(resp))
+    }
+
+    /// Whether the session list may show `s`, whose request goes out as `req` (with `resp`,
+    /// its response head, once it is in). Breakpoints set for all sessions (Capture →
+    /// Breakpoints, `bpu`, `bpafter`, `bps`, `bpv`, `bpllm`) skip sessions the filters hide,
+    /// so a filtered capture pauses only what is shown; what the filters cannot decide yet
+    /// counts as shown. Breakpoints on one session (Break on Response, `*bpu`/`*bpafter` mock
+    /// rules, a replay to the breakpoint) still hold. A filter changed between choosing to
+    /// buffer a body and pausing acts like a breakpoint switched at that moment.
+    fn shown(&self, s: &SessionView, req: &RequestHead, resp: Option<&ResponseHead>) -> bool {
+        let Some(core) = self.core() else { return true };
+        let f = core.capture().index.filter();
+        if f.is_all() {
+            return true;
+        }
+        // The summary as the session will be listed: the request as it goes out (after the
+        // script and rewrite rules, which are recorded only afterwards) and the response head
+        // as it reaches the client.
+        let mut sum = s.live.summary();
+        if sum.kind != SessionKind::Tunnel {
+            (sum.host, sum.url) = split_url(&req.url, &req.method);
+            sum.protocol = protocol_label(&req.url, req.version, sum.kind);
+            sum.method = req.method.clone();
+        }
+        let stage = match resp {
+            Some(r) => {
+                sum.status = r.status;
+                sum.content_type = r.headers.get("content-type").map(|v| v.split(';').next().unwrap_or("").trim().to_string()).unwrap_or_default();
+                quena_query::Stage::Response
+            }
+            None => quena_query::Stage::Request,
+        };
+        f.may_show(&sum, stage)
     }
 
     fn find_rule(&self, head: &RequestHead, body: Option<&Body>) -> Option<(Rule, Rest)> {
@@ -1552,7 +1591,7 @@ fn fix_length(h: &mut Headers, body: &Body) {
 
 impl Interceptor for Rules {
     fn request_mode(&self, s: &SessionView, head: &RequestHead) -> Mode {
-        if self.bp_request(s, head) || self.bp_llm_wants(head) || self.needs_request_body() || self.rewrite.request_needs_body(head) || self.cache_wants(head) {
+        if self.bp_request(s, head) || self.bp_llm_wants(s, head) || self.needs_request_body() || self.rewrite.request_needs_body(head) || self.cache_wants(head) {
             Mode::Buffer
         } else {
             Mode::Stream
@@ -1561,7 +1600,7 @@ impl Interceptor for Rules {
 
     fn request_hold_limit(&self, s: &SessionView, head: &RequestHead) -> Option<u64> {
         // Breakpoints and body matchers need the whole body; only rewriting can give up.
-        if self.bp_request(s, head) || self.bp_llm_wants(head) || self.needs_request_body() {
+        if self.bp_request(s, head) || self.bp_llm_wants(s, head) || self.needs_request_body() {
             None
         } else {
             let cache = if self.cache_wants(head) { crate::llm_cache::MAX_REQUEST as u64 } else { 0 };
@@ -1732,7 +1771,7 @@ impl Interceptor for Rules {
             }
             // 1d. An LLM breakpoint looks at the request as it goes out (after the script and
             // rewrite rules); decided before the cache, which it wins over like any breakpoint.
-            let llm_bp = if want_bp { None } else { this.bp.read().llm.clone() };
+            let llm_bp = if want_bp { None } else { this.bp.read().llm.clone() }.filter(|_| crate::llm::api_of(&head.method, &head.url).is_some() && this.shown(&s, &head, None));
             if let Some(l) = llm_bp {
                 let (h, b) = (head.clone(), rewritten.clone().or_else(|| body.clone()));
                 want_bp = tokio::task::spawn_blocking(move || l.matches(&h, b.as_ref(), &crate::llm::PriceList::default())).await.unwrap_or(false);

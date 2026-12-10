@@ -210,7 +210,9 @@ The search runs as a background job with progress; hits are selected when it fin
 ## Filters
 
 The **Filters** tab hides sessions from the list (they are still recorded). Check
-**Use Filters**; changes apply immediately. *Reset* clears everything.
+**Use Filters**; changes apply immediately. *Reset* clears everything. Breakpoints for all
+sessions skip the sessions the filters hide (the navigator's selection does not count), see
+[Breakpoints and filters](change-replay.md#setting-breakpoints).
 
 | Section | Options |
 |---|---|

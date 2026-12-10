@@ -224,6 +224,45 @@ mod tests {
         assert!(f.matches(&row("localhost:8080", 200, "")));
     }
 
+    /// What a session still being recorded may show: hidden only when nothing to come can
+    /// change it (breakpoints skip such sessions).
+    #[test]
+    fn may_show_while_recording() {
+        use crate::Stage::{Request, Response};
+        let f = |s: FilterSettings| Filter::compile(&FilterSettings { enabled: true, ..s }).unwrap();
+        let req = row("api.company.de", 0, "");
+        // The Filters tab: URL and host decide at once, status and type once they are in.
+        let url = f(FilterSettings { url_show_only: "/x".into(), ..Default::default() });
+        assert!(url.may_show(&req, Request));
+        let url = f(FilterSettings { url_show_only: "/other".into(), ..Default::default() });
+        assert!(!url.may_show(&req, Request));
+        let ok = f(FilterSettings { hide_success: true, hide_images: true, ..Default::default() });
+        assert!(ok.may_show(&req, Request));
+        assert!(!ok.may_show(&row("api.company.de", 200, "text/html"), Response));
+        assert!(!ok.may_show(&row("api.company.de", 404, "image/png"), Response));
+        assert!(ok.may_show(&row("api.company.de", 404, "text/html"), Response));
+        // Sizes and times only once the session is complete.
+        let big = f(FilterSettings { min_size: Some(1 << 20), min_duration_ms: Some(500), ..Default::default() });
+        assert!(big.may_show(&row("a", 200, "text/html"), Response));
+        // Expressions: unknown fields leave the answer open, known parts can decide it.
+        let e = |x: &str| f(FilterSettings { expression: x.into(), ..Default::default() });
+        assert!(e("status == 404").may_show(&req, Request));
+        assert!(!e("status == 404").may_show(&row("a", 200, ""), Response));
+        assert!(!e("status == 404 and host == other").may_show(&req, Request));
+        assert!(e("status == 404 or host == other").may_show(&req, Request));
+        assert!(e("not (status == 404)").may_show(&req, Request));
+        assert!(!e("not host ~ company").may_show(&req, Request));
+        assert!(e("size > 1000 and time > 5").may_show(&row("a", 200, ""), Response));
+        assert!(e("comment ~ x").may_show(&req, Request));
+        // An upgraded request becomes a WebSocket only after the response.
+        assert!(e("kind == websocket").may_show(&req, Request));
+        assert!(e("kind == websocket").may_show(&row("a", 101, ""), Response));
+        assert!(!e("other").may_show(&req, Request));
+        assert!(e("resheader.x-a == 1").may_show(&req, Response));
+        // Without details at hand a request header is unknown too.
+        assert!(e("reqheader.x-a == 1").may_show(&req, Request));
+    }
+
     #[test]
     fn disabled_matches_all() {
         let f = Filter::compile(&FilterSettings { enabled: false, hide_images: true, ..Default::default() }).unwrap();

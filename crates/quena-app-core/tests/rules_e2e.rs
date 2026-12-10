@@ -365,3 +365,111 @@ fn map_remote_and_map_local() {
 
     core.shutdown();
 }
+
+/// Waits for a paused session; `None` when nothing pauses within `wait`.
+fn paused_within(rules: &quena_app_core::rules::Rules, wait: Duration) -> Option<quena_app_core::rules::PausedInfo> {
+    let t = Instant::now();
+    loop {
+        if let Some(p) = rules.paused().into_iter().next() {
+            return Some(p);
+        }
+        if t.elapsed() > wait {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn resume(rules: &quena_app_core::rules::Rules, id: quena_model::SessionId) {
+    rules.resume(id, Resume { action: "continue".into(), head_text: None, body_text: None, body_charset: None, body_file: None, status: None }).unwrap();
+}
+
+/// Breakpoints for all sessions skip what the filters hide (issue #1); what the filters cannot
+/// decide yet still pauses, and breakpoints on one session hold whatever the filters say.
+#[test]
+fn breakpoints_skip_filtered_sessions() {
+    use quena_app_core::rules::BreakpointState;
+    use quena_query::FilterSettings;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{"proxy":{"port":18867,"actAsSystemProxy":false,"captureOnStartup":false,"useSystemUpstream":false}}"#,
+    )
+    .unwrap();
+    let core = AppCore::new(Paths::at(dir.path().to_path_buf()), quena_app_core::logbuf::LogBuffer::new(100)).unwrap();
+    let engine = quena_app_core::engine::ProxyEngine::new(&core).unwrap();
+    core.set_proxy_engine(engine.clone());
+    core.start_capture().unwrap();
+    let addr = engine.proxy.listen_addrs().into_iter().find(|a| a.is_ipv4()).unwrap();
+    let proxy = format!("http://{addr}");
+    let port = echo_server();
+    let rules = core.rules.clone().unwrap();
+    let short = Duration::from_millis(1500);
+
+    // --- Before requests + "Show only if URL contains": hidden sessions go through.
+    core.set_filters(FilterSettings { enabled: true, url_show_only: "/shown".into(), ..Default::default() }).unwrap();
+    rules.set_breakpoints(BreakpointState { all_requests: true, ..Default::default() });
+    let out = curl(&proxy, &format!("http://127.0.0.1:{port}/hidden")).join().unwrap();
+    assert!(out.starts_with("GET /hidden"), "hidden session paused: {out}");
+    assert!(rules.paused().is_empty());
+    let h = curl(&proxy, &format!("http://127.0.0.1:{port}/shown"));
+    let p = paused_within(&rules, Duration::from_secs(10)).expect("shown session not paused");
+    assert_eq!(p.phase, "request");
+    resume(&rules, p.id);
+    assert!(h.join().unwrap().starts_with("GET /shown"));
+
+    // --- An expression on the response: not known before the request, so it pauses.
+    core.set_filters(FilterSettings { enabled: true, expression: "status == 404".into(), ..Default::default() }).unwrap();
+    let h = curl(&proxy, &format!("http://127.0.0.1:{port}/undecided"));
+    let p = paused_within(&rules, Duration::from_secs(10)).expect("undecided session not paused");
+    resume(&rules, p.id);
+    assert!(h.join().unwrap().starts_with("GET /undecided"));
+    // ... and a known part of it decides: hidden by the host whatever the status.
+    core.set_filters(FilterSettings { enabled: true, expression: "status == 404 and host == other.invalid".into(), ..Default::default() }).unwrap();
+    let out = curl(&proxy, &format!("http://127.0.0.1:{port}/decided")).join().unwrap();
+    assert!(out.starts_with("GET /decided"), "{out}");
+    assert!(rules.paused().is_empty());
+
+    // ... and so does a request header, recorded with the request.
+    core.set_filters(FilterSettings { enabled: true, expression: "reqheader.x-show == yes".into(), ..Default::default() }).unwrap();
+    let out = curl(&proxy, &format!("http://127.0.0.1:{port}/noheader")).join().unwrap();
+    assert!(out.starts_with("GET /noheader"), "{out}");
+    assert!(rules.paused().is_empty());
+
+    // --- After responses + "Hide success": the 200 goes through, decided on its status.
+    core.set_filters(FilterSettings { enabled: true, hide_success: true, ..Default::default() }).unwrap();
+    rules.set_breakpoints(BreakpointState { all_responses: true, ..Default::default() });
+    let out = curl(&proxy, &format!("http://127.0.0.1:{port}/ok")).join().unwrap();
+    assert!(out.starts_with("GET /ok"), "{out}");
+    assert!(paused_within(&rules, Duration::ZERO).is_none());
+    // The same with an expression on the status.
+    core.set_filters(FilterSettings { enabled: true, expression: "status != 200".into(), ..Default::default() }).unwrap();
+    let out = curl(&proxy, &format!("http://127.0.0.1:{port}/ok2")).join().unwrap();
+    assert!(out.starts_with("GET /ok2"), "{out}");
+    assert!(paused_within(&rules, Duration::ZERO).is_none());
+
+    // --- A *bpu mock rule is a breakpoint on its sessions: it holds although they are hidden.
+    rules.set_breakpoints(BreakpointState::default());
+    core.set_filters(FilterSettings { enabled: true, url_hide: "/ruled".into(), ..Default::default() }).unwrap();
+    rules
+        .set_autoresponder(
+            AutoResponderState { enabled: true, unmatched_passthrough: true, enable_latency: false, rules: vec![Rule { match_: "/ruled".into(), action: "*bpu".into(), ..Default::default() }] },
+            true,
+        )
+        .unwrap();
+    let h = curl(&proxy, &format!("http://127.0.0.1:{port}/ruled"));
+    let p = paused_within(&rules, Duration::from_secs(10)).expect("*bpu rule did not pause");
+    resume(&rules, p.id);
+    assert!(h.join().unwrap().starts_with("GET /ruled"));
+
+    // --- Without a filter everything pauses as before.
+    rules.set_autoresponder(AutoResponderState::default(), true).unwrap();
+    core.set_filters(FilterSettings::default()).unwrap();
+    rules.set_breakpoints(BreakpointState { all_requests: true, ..Default::default() });
+    let h = curl(&proxy, &format!("http://127.0.0.1:{port}/any"));
+    let p = paused_within(&rules, Duration::from_secs(10)).expect("unfiltered session not paused");
+    resume(&rules, p.id);
+    assert!(h.join().unwrap().starts_with("GET /any"));
+    assert!(paused_within(&rules, short).is_none());
+    core.shutdown();
+}
